@@ -1,5 +1,6 @@
 from copy import copy
 from dataclasses import asdict, dataclass, field
+from dataclasses import fields as dataclass_fields
 from enum import Enum
 from time import time
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Union, cast, get_args
@@ -754,6 +755,21 @@ class RunOutput:
     # These fields establish relationships to parent workflow/step structures
     # and should be treated as foreign keys for data integrity
     workflow_step_id: Optional[str] = None  # FK: Points to StepOutput.step_id
+
+    def upsert_tool_executions(self, tool_executions: List[ToolExecution]) -> None:
+        """Keep the same tool objects across checkpoints and resumed model calls."""
+        if self.tools is None:
+            self.tools = []
+        for execution in tool_executions:
+            for existing in self.tools:
+                if existing is execution:
+                    break
+                if execution.tool_call_id is not None and existing.tool_call_id == execution.tool_call_id:
+                    for attribute in dataclass_fields(ToolExecution):
+                        setattr(existing, attribute.name, getattr(execution, attribute.name))
+                    break
+            else:
+                self.tools.append(execution)
 
     @property
     def active_requirements(self) -> list[RunRequirement]:

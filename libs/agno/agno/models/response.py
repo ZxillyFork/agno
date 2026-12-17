@@ -24,6 +24,7 @@ class ModelResponseEvent(str, Enum):
     model_request_started = "ModelRequestStarted"
     model_request_completed = "ModelRequestCompleted"
     fallback_model_activated = "FallbackModelActivated"
+    input_applied = "InputApplied"
 
 
 @dataclass

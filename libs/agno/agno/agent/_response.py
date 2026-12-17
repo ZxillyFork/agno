@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import contextlib
 from collections import deque
-from dataclasses import fields as dataclass_fields
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -79,21 +78,7 @@ from agno.utils.string import parse_response_dict_str, parse_response_model_str
 
 
 def _upsert_tool_executions(run_response: RunOutput, tool_executions: List[ToolExecution]) -> None:
-    if run_response.tools is None:
-        run_response.tools = []
-
-    for tool_execution in tool_executions:
-        if tool_execution.tool_call_id is None:
-            run_response.tools.append(tool_execution)
-            continue
-
-        for existing_tool in run_response.tools:
-            if existing_tool.tool_call_id == tool_execution.tool_call_id:
-                for field in dataclass_fields(ToolExecution):
-                    setattr(existing_tool, field.name, getattr(tool_execution, field.name))
-                break
-        else:
-            run_response.tools.append(tool_execution)
+    run_response.upsert_tool_executions(tool_executions)
 
 
 def _append_paused_requirements(run_response: RunOutput, tool_executions: List[ToolExecution]) -> None:
@@ -1416,8 +1401,11 @@ def handle_model_response_chunk(
         )
     else:
         model_response_event = cast(ModelResponse, model_response_event)
-        # If a fallback model was activated, reset accumulated content
-        if model_response_event.event == ModelResponseEvent.fallback_model_activated.value:
+        # Previous text stays in history. The final output belongs to the latest request.
+        if model_response_event.event in (
+            ModelResponseEvent.fallback_model_activated.value,
+            ModelResponseEvent.input_applied.value,
+        ):
             model_response.content = None
             model_response.reasoning_content = None
             run_response.content = None

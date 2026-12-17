@@ -902,6 +902,16 @@ class Model(ABC):
         """The run context for the in-flight model call (per task/thread, never shared)."""
         return _CURRENT_RUN_CONTEXT_VAR.get()
 
+    def _input_boundary(
+        self, run_context: Any, run_response: Optional[Union[RunOutput, TeamRunOutput]]
+    ) -> Optional[Callable[..., Awaitable[bool]]]:
+        """Only the primary model loop owns admission of live user input."""
+        if self.model_type != ModelType.MODEL or not isinstance(run_response, RunOutput):
+            return None
+        if not run_response.run_id or run_response.run_id != getattr(run_context, "run_id", None):
+            return None
+        return getattr(run_context, "async_input_boundary", None)
+
     def _get_functions_from_tools(
         self, tools: Optional[List[Union[Function, dict]]], include_dynamic_functions: bool = False
     ) -> Dict[str, Function]:
@@ -1189,7 +1199,8 @@ class Model(ABC):
         try:
             # Check cache if enabled
             cache_key = None
-            cache_model_response = self.cache_response and not _has_executable_tools(tools)
+            input_boundary = self._input_boundary(run_context, run_response)
+            cache_model_response = input_boundary is None and self.cache_response and not _has_executable_tools(tools)
             if cache_model_response:
                 cache_key = self._get_model_cache_key(
                     messages, stream=False, response_format=response_format, tools=tools
@@ -1214,6 +1225,12 @@ class Model(ABC):
             function_call_count = 0
 
             while True:
+                if input_boundary is not None and await input_boundary(
+                    messages, final=False, run_response=run_response
+                ):
+                    model_response.content = None
+                    model_response.reasoning_content = None
+                    model_response.parsed = None
                 if _compression_manager is not None and await _compression_manager.ashould_compress(
                     messages, tools, model=self, response_format=response_format
                 ):
@@ -1350,8 +1367,19 @@ class Model(ABC):
                         if any(not req.is_resolved() for req in run_response.requirements):
                             break
 
+                    if (
+                        input_boundary is not None
+                        and isinstance(run_response, RunOutput)
+                        and model_response.tool_executions
+                    ):
+                        run_response.upsert_tool_executions(model_response.tool_executions)
                     continue
 
+                if input_boundary is not None and await input_boundary(messages, final=True, run_response=run_response):
+                    model_response.content = None
+                    model_response.reasoning_content = None
+                    model_response.parsed = None
+                    continue
                 break
 
             log_debug(f"{self.get_provider()} Async Response End", center=True, symbol="-")
@@ -1962,7 +1990,10 @@ class Model(ABC):
         try:
             # Check cache if enabled - capture key BEFORE streaming to avoid mismatch
             cache_key = None
-            cache_streaming_response = self.cache_response and not _has_executable_tools(tools)
+            input_boundary = self._input_boundary(run_context, run_response)
+            cache_streaming_response = (
+                input_boundary is None and self.cache_response and not _has_executable_tools(tools)
+            )
             if cache_streaming_response:
                 cache_key = self._get_model_cache_key(
                     messages, stream=True, response_format=response_format, tools=tools
@@ -1991,8 +2022,13 @@ class Model(ABC):
             _compression_manager = compression_manager if _compress_tool_results else None
 
             function_call_count = 0
+            retry_stream_response = False
 
             while True:
+                # Provider retries own their request snapshot, including any partial assistant output.
+                if input_boundary is not None and not retry_stream_response:
+                    if await input_boundary(messages, final=False, run_response=run_response):
+                        yield ModelResponse(event=ModelResponseEvent.input_applied.value)
                 # Compress existing tool results BEFORE making API call to avoid context overflow
                 if _compression_manager is not None and await _compression_manager.ashould_compress(
                     messages, tools, model=self, response_format=response_format
@@ -2206,7 +2242,9 @@ class Model(ABC):
                     # Continue loop to get next response
                     continue
 
-                # No tool calls or finished processing them
+                if input_boundary is not None and await input_boundary(messages, final=True, run_response=run_response):
+                    yield ModelResponse(event=ModelResponseEvent.input_applied.value)
+                    continue
                 break
 
             log_debug(f"{self.get_provider()} Async Response Stream End", center=True, symbol="-")

@@ -7123,7 +7123,13 @@ def abuild_after_tool_results_callback(
         return None
 
     async def _callback(model_response: ModelResponse) -> None:
-        _sync_run_response_with_model_response(run_response, run_messages, model_response)
+        if run_context is not None and run_context.async_input_boundary is not None:
+            # Stream events have already materialized tools; a resumed run can also
+            # have receipts predating the current model response.
+            run_response.upsert_tool_executions(model_response.tool_executions or [])
+            run_response.messages = [m for m in run_messages.messages if m.add_to_agent_memory]
+        else:
+            _sync_run_response_with_model_response(run_response, run_messages, model_response)
         await acheckpoint_run(agent, run_response, session, run_context)
 
     return _callback

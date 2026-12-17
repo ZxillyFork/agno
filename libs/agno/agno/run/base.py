@@ -1,7 +1,7 @@
 from copy import copy
 from dataclasses import asdict, dataclass, field
 from enum import Enum
-from typing import Any, Dict, List, Optional, Type, Union
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Type, Union
 
 from pydantic import BaseModel
 
@@ -51,6 +51,10 @@ class RunContext:
     # Per-run additive tools from the client (e.g., AG-UI frontend tools)
     # Merged AFTER agent.tools during tool resolution
     client_tools: Optional[List[Any]] = None
+
+    # Runtime-only callback(messages, *, final, run_response). Append committed user
+    # input to the live list and return True, or seal an empty final boundary.
+    async_input_boundary: Optional[Callable[..., Awaitable[bool]]] = field(default=None, repr=False, compare=False)
 
 
 class _EventIndexCarrier:
